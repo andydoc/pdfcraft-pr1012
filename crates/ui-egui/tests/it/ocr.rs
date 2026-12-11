@@ -25,17 +25,78 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
     h.run_steps(2);
 }
 
-/// Presses OK of the open Recognize Text dialog.
+/// Presses OK of the open Recognize Text dialog. Its OK is held: the press files the answer, the
+/// app's pass starts the run and accepts it, and a second press closes the dialog with it.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    let (ctx, id) = (h.ctx.clone(), craft::ui::dialog::dialog_id("ocr.recognize"));
+    h.state_mut().dialogs.confirm_by_id(&ctx, id);
     h.run_steps(3);
+    let held = h.state().dialogs.held_state(id);
+    assert!(matches!(held, None | Some(craft::ui::dialog::HeldOk::Accepted)), "OK was accepted: {held:?}");
+    h.state_mut().dialogs.confirm_by_id(&ctx, id);
+    h.run_steps(3);
+}
+
+/// The language the open Recognize Text dialog has chosen. The draft takes the dialog's choices
+/// only when OK is pressed, so a pick shows here first.
+fn chosen_language(h: &Harness<'_, PdfCraftApp>) -> String {
+    recognize_field(h, "language")
+}
+
+/// The engine the open Recognize Text dialog has chosen.
+fn chosen_engine(h: &Harness<'_, PdfCraftApp>) -> pdfcraft_engine::ocr::EngineChoice {
+    pdfcraft_engine::ocr::EngineChoice::parse(&recognize_field(h, "engine"))
+}
+
+/// Why the default engine cannot run here, if it cannot. `ocr::available()` is true with
+/// Tesseract alone, while recognition without a dialog uses the default engine (ocrs), which
+/// needs its models.
+fn default_engine_missing() -> Option<String> {
+    pdfcraft_engine::ocr::engine_unavailable_reason(pdfcraft_engine::ocr::EngineChoice::default())
+}
+
+/// The text of one row of the open Recognize Text dialog.
+fn recognize_field(h: &Harness<'_, PdfCraftApp>, field: &str) -> String {
+    let id = craft::ui::dialog::dialog_id("ocr.recognize");
+    let dialog = h.state().dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).expect("the dialog is open");
+    dialog.fields().text(field).unwrap_or_default().to_owned()
 }
 
 /// The text of the notice on screen.
 fn notice(h: &Harness<'_, PdfCraftApp>) -> String {
     // PLAN: assumed `support::shown_notice(&Harness) -> Option<String>` (pdf-chrome-w9).
     crate::support::shown_notice(h).unwrap_or_default()
+}
+
+/// Scrolls the open drop-down list with the mouse wheel until an option named one of `names` is shown,
+/// as a user does, and returns that name: the list lays out only the rows in view, so an option further
+/// down (or up) has no widget yet, and its name (native or English) can only be read once it is laid out.
+fn scroll_list_to(h: &mut Harness<'_, PdfCraftApp>, names: &[&'static str]) -> &'static str {
+    use egui::accesskit::Role;
+    for step in 0..80 {
+        let found = names.iter().copied().find(|name| match h.query_all_by_role_and_label(Role::ListBoxOption, name).next() {
+            Some(option) => {
+                option.scroll_to_me();
+                true
+            }
+            None => false,
+        });
+        if let Some(name) = found {
+            h.run_steps(3);
+            return name;
+        }
+        let list = h.query_all_by_role(Role::ListBox).next().expect("an open drop-down list").rect();
+        h.event(egui::Event::PointerMoved(list.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, if step < 40 { -60.0 } else { 60.0 }),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    panic!("none of {names:?} is offered in the open drop-down list");
 }
 
 /// A one-page PDF that is only a picture of a sentence.
@@ -82,33 +143,31 @@ fn recognize_text_dialog_adds_searchable_text() {
     let label = if h.query_by_value(label).is_some() { label } else { english(label) };
     h.get_by_value(label).click();
     h.run_steps(2);
-    let shown = |h: &Harness<'_, PdfCraftApp>, native: &'static str| if h.query_by_label(native).is_some() { native } else { english(native) };
-    let (hant, hans) = (shown(&h, "繁體中文"), shown(&h, "简体中文"));
-    for label in ["Nederlands", "Dansk", "Norsk bokmål", "Svenska", "Suomi", "Português", "Català", hant, hans] {
-        h.get_by_label(label);
+    // Every language is offered; the list scrolls, so the lower ones are reached with the wheel.
+    for label in ["Nederlands", "Dansk", "Norsk bokmål", "Svenska", "Suomi", "Português", "Català"] {
+        scroll_list_to(&mut h, &[label]);
     }
-    // The expanded language list scrolls when the popup reaches the window edge.
-    h.get_by_label(hans).scroll_to_me();
-    h.run_steps(4);
-    h.get_by_label(hans).click();
+    scroll_list_to(&mut h, &["繁體中文", english("繁體中文")]);
+    let hans = scroll_list_to(&mut h, &["简体中文", english("简体中文")]);
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, hans).click();
     h.run_steps(2);
-    assert_eq!(h.state().ocr_draft.language, "zh-Hans", "the last language in the list can be chosen");
+    assert_eq!(chosen_language(&h), "zh-Hans", "the last language in the list can be chosen");
     h.get_by_value(hans).click();
     h.run_steps(2);
-    h.get_by_label("Català").scroll_to_me();
-    h.run_steps(4);
-    h.get_by_label("Català").click();
+    scroll_list_to(&mut h, &["Català"]);
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "Català").click();
     h.run_steps(2);
-    assert_eq!(h.state().ocr_draft.language, "ca");
+    assert_eq!(chosen_language(&h), "ca");
     h.get_by_value("Català").click();
     h.run_steps(2);
-    h.get_by_label("Italiano").scroll_to_me();
-    h.run_steps(4);
-    h.get_by_label("Italiano").click();
+    scroll_list_to(&mut h, &["Italiano"]);
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "Italiano").click();
     h.run_steps(2);
-    assert_eq!(h.state().ocr_draft.language, "it");
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    assert_eq!(chosen_language(&h), "it");
+    // OK is off while the engine the dialog chose cannot run (Tesseract alone does not make the
+    // built-in engine's models present).
+    if let Some(why) = pdfcraft_engine::ocr::engine_unavailable_reason(chosen_engine(&h)) {
+        eprintln!("skipped: {why}");
         return;
     }
     confirm_recognize(&mut h);
@@ -171,8 +230,8 @@ fn correct_scanned_pages_offers_correction_without_recognition() {
 
 #[test]
 fn recognize_text_in_multiple_files_writes_searchable_copies() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-ui-{}", std::process::id()));
@@ -233,8 +292,8 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
     assert!(h.state().ocr_draft.settings().skip_text_pages, "pages with text are skipped by default");
     // The draft takes the dialog's values when it is confirmed.
     set_field(&mut h, "skip_text_pages", serde_json::json!(false));
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     confirm_recognize(&mut h);
@@ -324,8 +383,8 @@ fn edit_harness(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 /// is not undone again by the next frame.
 #[test]
 fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let mut h = edit_harness(scan());
@@ -348,8 +407,8 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
 /// conversion happens there too.
 #[test]
 fn the_edit_panel_recognizes_a_scanned_page_too() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let mut h = edit_harness(scan());
@@ -365,8 +424,8 @@ fn the_edit_panel_recognizes_a_scanned_page_too() {
 /// comment's own words are not read into the layer, and it counts as no page text.
 #[test]
 fn editing_a_scan_with_a_comment_over_it_recognizes_the_picture() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let with_comment = {
@@ -422,8 +481,8 @@ fn editing_a_page_with_text_over_a_background_picture_changes_nothing() {
 /// so once).
 #[test]
 fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let png = {
@@ -452,8 +511,8 @@ fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
 /// tool picked), and not beneath a dialog. The page is recognized once those are gone.
 #[test]
 fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let mut h = edit_harness(scan());
