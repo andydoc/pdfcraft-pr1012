@@ -43,8 +43,14 @@ fn notice(h: &Harness<'_, PdfCraftApp>) -> String {
 fn scroll_list_to(h: &mut Harness<'_, PdfCraftApp>, label: &str) {
     use egui::accesskit::Role;
     for step in 0..80 {
-        if let Some(option) = h.query_all_by_role_and_label(Role::ListBoxOption, label).next() {
-            option.scroll_to_me();
+        let found = match h.query_all_by_role_and_label(Role::ListBoxOption, label).next() {
+            Some(option) => {
+                option.scroll_to_me();
+                true
+            }
+            None => false,
+        };
+        if found {
             h.run_steps(3);
             return;
         }
