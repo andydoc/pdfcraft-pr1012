@@ -22,6 +22,9 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod addon_manifest;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod addons;
 pub mod confidence;
 pub mod crop;
 mod lines;
