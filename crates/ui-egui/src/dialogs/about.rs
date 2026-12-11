@@ -90,7 +90,7 @@ mod tests {
 
     #[test]
     fn about_says_this_build_is_modified_by_the_fork() {
-        assert!(super::info().blurb.as_str().ends_with(super::FORK_NOTE));
+        assert!(super::info(None).blurb.as_str().ends_with(super::FORK_NOTE));
     }
 
     #[test]
