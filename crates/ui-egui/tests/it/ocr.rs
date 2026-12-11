@@ -38,21 +38,22 @@ fn notice(h: &Harness<'_, PdfCraftApp>) -> String {
     crate::support::shown_notice(h).unwrap_or_default()
 }
 
-/// Scrolls the open drop-down list with the mouse wheel until the option `label` is shown, as a user
-/// does: the list lays out only the rows in view, so an option further down (or up) has no widget yet.
-fn scroll_list_to(h: &mut Harness<'_, PdfCraftApp>, label: &str) {
+/// Scrolls the open drop-down list with the mouse wheel until an option named one of `names` is shown,
+/// as a user does, and returns that name: the list lays out only the rows in view, so an option further
+/// down (or up) has no widget yet, and its name (native or English) can only be read once it is laid out.
+fn scroll_list_to(h: &mut Harness<'_, PdfCraftApp>, names: &[&'static str]) -> &'static str {
     use egui::accesskit::Role;
     for step in 0..80 {
-        let found = match h.query_all_by_role_and_label(Role::ListBoxOption, label).next() {
+        let found = names.iter().copied().find(|name| match h.query_all_by_role_and_label(Role::ListBoxOption, name).next() {
             Some(option) => {
                 option.scroll_to_me();
                 true
             }
             None => false,
-        };
-        if found {
+        });
+        if let Some(name) = found {
             h.run_steps(3);
-            return;
+            return name;
         }
         let list = h.query_all_by_role(Role::ListBox).next().expect("an open drop-down list").rect();
         h.event(egui::Event::PointerMoved(list.center()));
@@ -65,7 +66,7 @@ fn scroll_list_to(h: &mut Harness<'_, PdfCraftApp>, label: &str) {
         });
         h.run_steps(3);
     }
-    panic!("{label} is not offered in the open drop-down list");
+    panic!("none of {names:?} is offered in the open drop-down list");
 }
 
 /// A one-page PDF that is only a picture of a sentence.
@@ -112,25 +113,24 @@ fn recognize_text_dialog_adds_searchable_text() {
     let label = if h.query_by_value(label).is_some() { label } else { english(label) };
     h.get_by_value(label).click();
     h.run_steps(2);
-    let shown = |h: &Harness<'_, PdfCraftApp>, native: &'static str| if h.query_by_label(native).is_some() { native } else { english(native) };
-    let (hant, hans) = (shown(&h, "繁體中文"), shown(&h, "简体中文"));
     // Every language is offered; the list scrolls, so the lower ones are reached with the wheel.
-    for label in ["Nederlands", "Dansk", "Norsk bokmål", "Svenska", "Suomi", "Português", "Català", hant, hans] {
-        scroll_list_to(&mut h, label);
+    for label in ["Nederlands", "Dansk", "Norsk bokmål", "Svenska", "Suomi", "Português", "Català"] {
+        scroll_list_to(&mut h, &[label]);
     }
-    scroll_list_to(&mut h, hans);
+    scroll_list_to(&mut h, &["繁體中文", english("繁體中文")]);
+    let hans = scroll_list_to(&mut h, &["简体中文", english("简体中文")]);
     h.get_by_label(hans).click();
     h.run_steps(2);
     assert_eq!(h.state().ocr_draft.language, "zh-Hans", "the last language in the list can be chosen");
     h.get_by_value(hans).click();
     h.run_steps(2);
-    scroll_list_to(&mut h, "Català");
+    scroll_list_to(&mut h, &["Català"]);
     h.get_by_label("Català").click();
     h.run_steps(2);
     assert_eq!(h.state().ocr_draft.language, "ca");
     h.get_by_value("Català").click();
     h.run_steps(2);
-    scroll_list_to(&mut h, "Italiano");
+    scroll_list_to(&mut h, &["Italiano"]);
     h.get_by_label("Italiano").click();
     h.run_steps(2);
     assert_eq!(h.state().ocr_draft.language, "it");
