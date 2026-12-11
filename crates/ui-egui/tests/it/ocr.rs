@@ -38,6 +38,30 @@ fn notice(h: &Harness<'_, PdfCraftApp>) -> String {
     crate::support::shown_notice(h).unwrap_or_default()
 }
 
+/// Scrolls the open drop-down list with the mouse wheel until the option `label` is shown, as a user
+/// does: the list lays out only the rows in view, so an option further down (or up) has no widget yet.
+fn scroll_list_to(h: &mut Harness<'_, PdfCraftApp>, label: &str) {
+    use egui::accesskit::Role;
+    for step in 0..80 {
+        if let Some(option) = h.query_all_by_role_and_label(Role::ListBoxOption, label).next() {
+            option.scroll_to_me();
+            h.run_steps(3);
+            return;
+        }
+        let list = h.query_all_by_role(Role::ListBox).next().expect("an open drop-down list").rect();
+        h.event(egui::Event::PointerMoved(list.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, if step < 40 { -60.0 } else { 60.0 }),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    panic!("{label} is not offered in the open drop-down list");
+}
+
 /// A one-page PDF that is only a picture of a sentence.
 fn scan() -> Vec<u8> {
     let mut s = Session::new();
@@ -84,26 +108,23 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.run_steps(2);
     let shown = |h: &Harness<'_, PdfCraftApp>, native: &'static str| if h.query_by_label(native).is_some() { native } else { english(native) };
     let (hant, hans) = (shown(&h, "繁體中文"), shown(&h, "简体中文"));
+    // Every language is offered; the list scrolls, so the lower ones are reached with the wheel.
     for label in ["Nederlands", "Dansk", "Norsk bokmål", "Svenska", "Suomi", "Português", "Català", hant, hans] {
-        h.get_by_label(label);
+        scroll_list_to(&mut h, label);
     }
-    // The expanded language list scrolls when the popup reaches the window edge.
-    h.get_by_label(hans).scroll_to_me();
-    h.run_steps(4);
+    scroll_list_to(&mut h, hans);
     h.get_by_label(hans).click();
     h.run_steps(2);
     assert_eq!(h.state().ocr_draft.language, "zh-Hans", "the last language in the list can be chosen");
     h.get_by_value(hans).click();
     h.run_steps(2);
-    h.get_by_label("Català").scroll_to_me();
-    h.run_steps(4);
+    scroll_list_to(&mut h, "Català");
     h.get_by_label("Català").click();
     h.run_steps(2);
     assert_eq!(h.state().ocr_draft.language, "ca");
     h.get_by_value("Català").click();
     h.run_steps(2);
-    h.get_by_label("Italiano").scroll_to_me();
-    h.run_steps(4);
+    scroll_list_to(&mut h, "Italiano");
     h.get_by_label("Italiano").click();
     h.run_steps(2);
     assert_eq!(h.state().ocr_draft.language, "it");
