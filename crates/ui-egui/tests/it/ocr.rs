@@ -25,11 +25,41 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
     h.run_steps(2);
 }
 
-/// Presses OK of the open Recognize Text dialog.
+/// Presses OK of the open Recognize Text dialog. Its OK is held: the press files the answer, the
+/// app's pass starts the run and accepts it, and a second press closes the dialog with it.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().dialogs.confirm::<craft::ui::patterns::form_dialogs::HostedParamDialog>(&ctx), "OK was enabled");
+    let (ctx, id) = (h.ctx.clone(), craft::ui::dialog::dialog_id("ocr.recognize"));
+    h.state_mut().dialogs.confirm_by_id(&ctx, id);
     h.run_steps(3);
+    let held = h.state().dialogs.held_state(id);
+    assert!(matches!(held, None | Some(craft::ui::dialog::HeldOk::Accepted)), "OK was accepted: {held:?}");
+    h.state_mut().dialogs.confirm_by_id(&ctx, id);
+    h.run_steps(3);
+}
+
+/// The language the open Recognize Text dialog has chosen. The draft takes the dialog's choices
+/// only when OK is pressed, so a pick shows here first.
+fn chosen_language(h: &Harness<'_, PdfCraftApp>) -> String {
+    recognize_field(h, "language")
+}
+
+/// The engine the open Recognize Text dialog has chosen.
+fn chosen_engine(h: &Harness<'_, PdfCraftApp>) -> pdfcraft_engine::ocr::EngineChoice {
+    pdfcraft_engine::ocr::EngineChoice::parse(&recognize_field(h, "engine"))
+}
+
+/// Why the default engine cannot run here, if it cannot. `ocr::available()` is true with
+/// Tesseract alone, while recognition without a dialog uses the default engine (ocrs), which
+/// needs its models.
+fn default_engine_missing() -> Option<String> {
+    pdfcraft_engine::ocr::engine_unavailable_reason(pdfcraft_engine::ocr::EngineChoice::default())
+}
+
+/// The text of one row of the open Recognize Text dialog.
+fn recognize_field(h: &Harness<'_, PdfCraftApp>, field: &str) -> String {
+    let id = craft::ui::dialog::dialog_id("ocr.recognize");
+    let dialog = h.state().dialogs.get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).expect("the dialog is open");
+    dialog.fields().text(field).unwrap_or_default().to_owned()
 }
 
 /// The text of the notice on screen.
@@ -119,23 +149,25 @@ fn recognize_text_dialog_adds_searchable_text() {
     }
     scroll_list_to(&mut h, &["繁體中文", english("繁體中文")]);
     let hans = scroll_list_to(&mut h, &["简体中文", english("简体中文")]);
-    h.get_by_label(hans).click();
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, hans).click();
     h.run_steps(2);
-    assert_eq!(h.state().ocr_draft.language, "zh-Hans", "the last language in the list can be chosen");
+    assert_eq!(chosen_language(&h), "zh-Hans", "the last language in the list can be chosen");
     h.get_by_value(hans).click();
     h.run_steps(2);
     scroll_list_to(&mut h, &["Català"]);
-    h.get_by_label("Català").click();
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "Català").click();
     h.run_steps(2);
-    assert_eq!(h.state().ocr_draft.language, "ca");
+    assert_eq!(chosen_language(&h), "ca");
     h.get_by_value("Català").click();
     h.run_steps(2);
     scroll_list_to(&mut h, &["Italiano"]);
-    h.get_by_label("Italiano").click();
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "Italiano").click();
     h.run_steps(2);
-    assert_eq!(h.state().ocr_draft.language, "it");
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    assert_eq!(chosen_language(&h), "it");
+    // OK is off while the engine the dialog chose cannot run (Tesseract alone does not make the
+    // built-in engine's models present).
+    if let Some(why) = pdfcraft_engine::ocr::engine_unavailable_reason(chosen_engine(&h)) {
+        eprintln!("skipped: {why}");
         return;
     }
     confirm_recognize(&mut h);
@@ -198,8 +230,8 @@ fn correct_scanned_pages_offers_correction_without_recognition() {
 
 #[test]
 fn recognize_text_in_multiple_files_writes_searchable_copies() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let dir = std::env::temp_dir().join(format!("pdfcraft-ocr-ui-{}", std::process::id()));
@@ -260,8 +292,8 @@ fn recognize_text_can_read_pictures_on_pages_with_text() {
     assert!(h.state().ocr_draft.settings().skip_text_pages, "pages with text are skipped by default");
     // The draft takes the dialog's values when it is confirmed.
     set_field(&mut h, "skip_text_pages", serde_json::json!(false));
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     confirm_recognize(&mut h);
@@ -351,8 +383,8 @@ fn edit_harness(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
 /// is not undone again by the next frame.
 #[test]
 fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let mut h = edit_harness(scan());
@@ -375,8 +407,8 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
 /// conversion happens there too.
 #[test]
 fn the_edit_panel_recognizes_a_scanned_page_too() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let mut h = edit_harness(scan());
@@ -392,8 +424,8 @@ fn the_edit_panel_recognizes_a_scanned_page_too() {
 /// comment's own words are not read into the layer, and it counts as no page text.
 #[test]
 fn editing_a_scan_with_a_comment_over_it_recognizes_the_picture() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let with_comment = {
@@ -449,8 +481,8 @@ fn editing_a_page_with_text_over_a_background_picture_changes_nothing() {
 /// so once).
 #[test]
 fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let png = {
@@ -479,8 +511,8 @@ fn a_page_that_becomes_a_scan_while_edit_is_on_is_recognized() {
 /// tool picked), and not beneath a dialog. The page is recognized once those are gone.
 #[test]
 fn edit_recognizes_a_scan_only_outside_read_mode_and_beneath_no_dialog() {
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
+    if let Some(why) = default_engine_missing() {
+        eprintln!("skipped: {why}");
         return;
     }
     let mut h = edit_harness(scan());
