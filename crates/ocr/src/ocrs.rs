@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rten_imageproc::{RectF, RotatedRect};
+use rten_imageproc::{BoundingRect, PointF, RectF, RotatedRect, Vec2};
 
 use super::{Line, MAX_PIXELS, MAX_SIDE, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
 
@@ -249,7 +249,6 @@ impl Ocr {
         }
         let multilingual = self.multilingual.as_ref().ok_or(OcrError::NoModels)?;
         checked_len(image.width(), image.height())?;
-        use rten_imageproc::BoundingRect;
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let source = ocrs::ImageSource::from_bytes(image.as_raw(), image.dimensions()).map_err(|e| err(&e))?;
         let input = self.engine.prepare_input(source).map_err(|e| err(&e))?;
@@ -298,7 +297,8 @@ impl Ocr {
     /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least
     /// twice the detector's input along an axis whose text is small once shrunk to that input
     /// ([`crate::pitch`]) is detected in overlapping tiles ([`crate::tiles`]), each word kept by the
-    /// tile whose core holds its centre and moved back to page pixels.
+    /// tile whose core holds its centre and moved back to page pixels. A word that two tiles each
+    /// keep a piece of is joined into one.
     fn detect_words(&self, rgb: &[u8], width: u32, height: u32, page: &ocrs::OcrInput) -> Result<Vec<RotatedRect>, OcrError> {
         let err = |e: &dyn std::fmt::Display| OcrError::Recognize(e.to_string());
         let tiles = self.detector_input.map(|input| crate::tiles::tiles(width, height, input)).unwrap_or_default();
@@ -312,6 +312,8 @@ impl Ocr {
             return self.engine.detect_words(page).map_err(|e| err(&e));
         }
         let mut words = Vec::new();
+        // The words reaching into another tile's core, which that tile may have kept a piece of.
+        let mut crossing: Vec<RotatedRect> = Vec::new();
         for tile in &tiles {
             let pixels = crate::tiles::crop(rgb, width, channels, tile.crop)
                 .ok_or_else(|| OcrError::Recognize("a detection tile lies outside the page".into()))?;
@@ -321,11 +323,24 @@ impl Ocr {
             for word in self.engine.detect_words(&input).map_err(|e| err(&e))? {
                 let centre = word.center();
                 let (x, y) = (centre.x + dx, centre.y + dy);
-                if tile.owns(x, y) {
-                    words.push(RotatedRect::new(rten_imageproc::PointF::from_yx(y, x), word.up_axis(), word.width(), word.height()));
+                if !tile.owns(x, y) {
+                    continue;
                 }
+                let mut word = RotatedRect::new(PointF::from_yx(y, x), word.up_axis(), word.width(), word.height());
+                let bounds = word.bounding_rect();
+                if !tile.crosses_core([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]) {
+                    words.push(word);
+                    continue;
+                }
+                // One sighting may cover several pieces, so the joined word is compared again.
+                while let Some((i, joined)) = crossing.iter().enumerate().find_map(|(i, other)| Some((i, join_sightings(&word, other)?))) {
+                    crossing.swap_remove(i);
+                    word = joined;
+                }
+                crossing.push(word);
             }
         }
+        words.append(&mut crossing);
         Ok(words)
     }
 }
@@ -345,6 +360,19 @@ fn reading_direction(word: &rten_imageproc::RotatedRect) -> ([f32; 2], f32) {
     let up = word.up_axis();
     let side = up.perpendicular();
     if side.x.abs() >= side.y.abs() { ([side.x, side.y], word.width()) } else { ([up.x, up.y], word.height()) }
+}
+
+/// One box over two detections of the same word ([`super::lines::join_pieces`]); `None` when they
+/// are different words.
+fn join_sightings(a: &RotatedRect, b: &RotatedRect) -> Option<RotatedRect> {
+    let sighting = |word: &RotatedRect| {
+        let (direction, length) = reading_direction(word);
+        super::lines::Sighting { direction, length, corners: word.corners().map(|p| [p.x, p.y]) }
+    };
+    let joined = super::lines::join_pieces(&sighting(a), &sighting(b))?;
+    let [x, y] = joined.point((joined.u[0] + joined.u[1]) / 2.0, (joined.v[0] + joined.v[1]) / 2.0);
+    let up = Vec2::from_yx(-joined.across[0], joined.across[1]);
+    Some(RotatedRect::new(PointF::from_yx(y, x), up, joined.length(), joined.height()))
 }
 
 /// The detection model's input size, (width, height) pixels, if its input is an NCHW image of a
@@ -421,8 +449,6 @@ impl Recognizer for OcrsRecognizer {
 
 #[cfg(test)]
 mod tests {
-    use rten_imageproc::{PointF, Vec2};
-
     use super::*;
 
     /// A found line is widened by fractions of its word height: every word above and below, the

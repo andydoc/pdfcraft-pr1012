@@ -70,6 +70,30 @@ impl LineBox {
     }
 }
 
+/// A detected word: its reading direction, its length along it, and its box's corners.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sighting {
+    pub direction: [f32; 2],
+    pub length: f32,
+    pub corners: [[f32; 2]; 4],
+}
+
+/// One box over `a` and `b` when they are two sightings of one word: they overlap both along and
+/// across the line by at least half the thinner one's thickness. Neighbouring words and lines at
+/// most touch. The longer box gives the direction, as the shorter may be a cut-off piece.
+pub(crate) fn join_pieces(a: &Sighting, b: &Sighting) -> Option<LineBox> {
+    let longer = if a.length >= b.length { a } else { b };
+    let direction = [(longer.direction, longer.length)];
+    let (one, other) = (LineBox::fit(&direction, &a.corners)?, LineBox::fit(&direction, &b.corners)?);
+    let shared = |p: [f32; 2], q: [f32; 2]| p[1].min(q[1]) - p[0].max(q[0]);
+    let thickness = one.length().min(one.height()).min(other.length()).min(other.height());
+    (shared(one.u, other.u).min(shared(one.v, other.v)) >= thickness / 2.0).then(|| LineBox {
+        across: one.across,
+        u: [one.u[0].min(other.u[0]), one.u[1].max(other.u[1])],
+        v: [one.v[0].min(other.v[0]), one.v[1].max(other.v[1])],
+    })
+}
+
 fn order(a: &[f32; 4], b: &[f32; 4]) -> std::cmp::Ordering {
     a[1].total_cmp(&b[1]).then_with(|| a[0].total_cmp(&b[0]))
 }
@@ -170,6 +194,32 @@ mod tests {
         // A word in the left half of the line is bounded where it lies, not by the whole line.
         let half = line.bounds(line.u[0], line.u[0] + 100.0);
         assert!(half[0] < corners[0][0] && half[2] < 110.0 && half[3] - half[1] < 30.0, "{half:?}");
+    }
+
+    /// A word cut off by a tile's edge is joined to its whole sighting, or to its other half, level
+    /// or skewed; the next word and the next line stay apart although their boxes touch.
+    #[test]
+    fn pieces_of_a_word_are_joined_and_neighbours_are_not() {
+        for degrees in [0f32, 4.0, -4.0] {
+            let (s, c) = degrees.to_radians().sin_cos();
+            let word = |u0: f32, u1: f32, v0: f32, v1: f32| {
+                let at = |u: f32, v: f32| [500.0 + u * c - v * s, 500.0 + u * s + v * c];
+                Sighting { direction: [c, s], length: u1 - u0, corners: [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)] }
+            };
+            let whole = word(0.0, 200.0, 0.0, 30.0);
+            for (a, b) in [(whole, word(60.0, 201.0, 1.0, 29.0)), (word(0.0, 150.0, 0.0, 30.0), word(50.0, 200.0, 0.0, 30.0))] {
+                for (a, b) in [(a, b), (b, a)] {
+                    let joined = join_pieces(&a, &b).unwrap();
+                    assert!((joined.length() - 200.0).abs() < 2.0 && (joined.height() - 30.0).abs() < 2.0, "{degrees}: {joined:?}");
+                    assert!((joined.angle() - degrees).abs() < 0.1, "{degrees}: {joined:?}");
+                }
+            }
+            for neighbour in [word(196.0, 300.0, 0.0, 30.0), word(0.0, 200.0, 26.0, 56.0)] {
+                assert_eq!(join_pieces(&whole, &neighbour), None, "{degrees}");
+            }
+            let broken = Sighting { corners: [[f32::NAN; 2]; 4], ..whole };
+            assert_eq!(join_pieces(&whole, &broken), None);
+        }
     }
 
     #[test]
