@@ -297,6 +297,7 @@ impl Edit {
             Edit::MarkDecorative { .. } => Label::of("Mark figure as decorative"),
             Edit::DeskewPage { .. } => Label::of("Straighten scanned page"),
             Edit::MarkTagArtifact { .. } => Label::of("Mark content as artifact"),
+            Edit::MarkUntaggedArtifact { .. } => Label::of("Mark untagged content as artifacts"),
             Edit::LayoutTableToBlocks { .. } => Label::of("Change tag properties"),
             Edit::AddOcrText { .. } => Label::of("Recognize text"),
             Edit::EnhanceScan { .. } => Label::of("Enhance scanned file"),
