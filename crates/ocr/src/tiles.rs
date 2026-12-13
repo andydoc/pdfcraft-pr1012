@@ -6,7 +6,9 @@
 //! (2 × 2 tiles for a full page at 300 dpi), each tile reaching a little into its neighbours so
 //! that a word on a cut is whole in one of them. Words are detected tile by tile; a word is kept
 //! only by the tile whose core cell holds its centre, so a word seen twice in an overlap counts
-//! once. Lines are then formed and recognised on the whole page, as without tiles. Only a page
+//! once. A word longer than the overlap is cut off in a neighbouring tile, which can put the centre
+//! of what that tile sees in its own core: both tiles then keep a piece, and the pieces are joined
+//! ([`crate::lines::join_pieces`]). Lines are then formed and recognised on the whole page, as without tiles. Only a page
 //! whose text is small once shrunk is tiled; [`crate::pitch`] decides.
 
 /// How far a tile reaches past its core cell into each neighbour, as a fraction of the page along
@@ -31,6 +33,13 @@ impl Tile {
     pub fn owns(&self, x: f32, y: f32) -> bool {
         let [l, t, r, b] = self.core;
         x.is_finite() && y.is_finite() && l <= x && x < r && t <= y && y < b
+    }
+
+    /// Whether `rect` ([left, top, right, bottom], page pixels) reaches past the tile's core into a
+    /// neighbour's: the neighbour sees at least part of it too.
+    pub fn crosses_core(&self, rect: [f32; 4]) -> bool {
+        let [l, t, r, b] = self.core;
+        rect[0] < l || rect[1] < t || rect[2] > r || rect[3] > b
     }
 
     pub fn width(&self) -> u32 {

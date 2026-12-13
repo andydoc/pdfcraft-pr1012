@@ -7013,6 +7013,40 @@ fn recognize_text_makes_a_scanned_page_searchable() {
     assert!(again[0].skipped.is_some());
 }
 
+/// A large page of small print is searched for words in overlapping tiles. A word across the cut
+/// between two tiles, longer than their overlap, is cut off in one of them: it is read once, not
+/// again without its first or last letters.
+#[test]
+fn recognize_text_reads_a_word_across_the_middle_of_the_page_once() {
+    if !ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let text = s.create_from_text("t", "internationalization").unwrap();
+    let id = s.open("text.pdf", None, text, None).unwrap();
+    let png = export::Exporter::new(s.get(id).unwrap()).png(0, 300.0).unwrap();
+    let page = image::load_from_memory(&png).unwrap().to_rgb8();
+    let ink: Vec<_> = page.enumerate_pixels().filter(|(_, _, p)| p.0[0] < 128).map(|(x, y, _)| (x, y)).collect();
+    let (left, right) = (ink.iter().map(|p| p.0).min().unwrap(), ink.iter().map(|p| p.0).max().unwrap());
+    let (top, bottom) = (ink.iter().map(|p| p.1).min().unwrap(), ink.iter().map(|p| p.1).max().unwrap());
+    let word = image::imageops::crop_imm(&page, left, top, right - left + 1, bottom - top + 1).to_image();
+    let word = image::imageops::resize(&word, 280, 280 * word.height() / word.width(), image::imageops::FilterType::Triangle);
+    // US Letter at 300 dpi, the word on lines close enough to be small print, each a little
+    // further right across the middle.
+    let mut scan = image::RgbImage::from_pixel(2550, 3300, image::Rgb([255; 3]));
+    let lines = 24u32;
+    for i in 0..lines {
+        image::imageops::replace(&mut scan, &word, i64::from(1275 - 140 - 96 + i * 8), i64::from(600 + i * 36));
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    scan.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let pdf = s.create_from_images_with_resolution(&[("scan.png".into(), bytes.into_inner())], ImageResolution::Dpi(300.0)).unwrap();
+    let id = s.open("scan.pdf", None, pdf, None).unwrap();
+    let found = s.recognize_text(id, &[], ocr::OcrSettings::default()).unwrap();
+    assert_eq!(found[0].words.len(), lines as usize, "{}", found[0].text());
+}
+
 /// #1028: a page with its own text and a picture of text. By default it is skipped, as before;
 /// with `skip_text_pages: false` the picture is read and the page's own text is not added again.
 #[test]
