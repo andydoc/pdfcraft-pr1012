@@ -332,6 +332,11 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order.
+    pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
@@ -388,6 +393,11 @@ impl Document {
     pub fn measurements(&self) -> Result<measure::Listing, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
+    }
+    /// The document's measurement groups and the measurements in each.
+    pub fn measurement_groups(&self) -> Result<measure::groups::Groups, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        Ok(measure::groups::groups(&e.cos))
     }
     pub fn measurement_scale(&self, page: usize, at: measure::Point) -> Result<measure::Scale, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
@@ -525,6 +535,23 @@ impl Document {
 
     pub fn initial_view(&self) -> InitialView {
         self.editor.as_ref().map(|e| pdfcraft_organize::initial_view(&e.cos)).unwrap_or_default()
+    }
+
+    /// Refuses when the pages shown are not the pages the editor's page-tree walk finds
+    /// (`pdfcraft_model::pages`): a damaged page tree that the viewer reads one way and the
+    /// object model another. A page edit, Extract or Split names pages as they are shown and acts
+    /// on the tree the editor walks, so it would rotate, delete or copy another page than the one
+    /// picked, or save a document with pages missing. Nothing is changed.
+    pub(crate) fn check_page_tree(&self) -> Result<(), EditError> {
+        let Some(editor) = self.editor.as_ref() else { return Ok(()) };
+        let shown = self.info.pages.len();
+        let walked = pdfcraft_model::pages(&editor.cos).len();
+        if shown == walked {
+            return Ok(());
+        }
+        Err(EditError::Invalid(format!(
+            "this document's page tree is damaged: it shows {shown} page(s), but its page tree leads to {walked}, so this change could act on another page than the one picked or leave pages out (nothing was changed)"
+        )))
     }
 
     /// Signed: at least one signature field holds a signature.

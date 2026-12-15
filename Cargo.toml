@@ -172,7 +172,8 @@ incremental = false
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+# Give LLVM room to compile in parallel without dropping ThinLTO.
+codegen-units = 4
 
 # Fork only: rsa 0.10.0 (RUSTSEC-2023-0071) in place of upstream's =0.10.0-rc.18 pin (see vendor/README.md); meant to go upstream.
 [patch."https://github.com/storytold/craft-libs"]

@@ -54,6 +54,10 @@ pub const RECOGNITION_MODEL: &str = "text-recognition.onnx";
 pub const MULTILINGUAL_MODEL: &str = "multilingual-recognition.onnx";
 pub const ORIENTATION_MODEL: &str = "document-orientation.onnx";
 pub const DICTIONARY: &str = "multilingual-dictionary.txt";
+
+/// The (detection, recognition) file pairs a model folder may hold, preferred first: the current
+/// ONNX files, then the legacy RTEN files.
+pub const MODEL_PAIRS: [(&str, &str); 2] = [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")];
 /// Their SHA-256s, as in ATTRIBUTION.toml. [`Ocr::from_bytes`] loads nothing else: rten's ONNX
 /// parser can spin forever on bytes that aren't a model (64 × 0xff does).
 pub const DETECTION_MODEL_SHA256: &str = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe";
@@ -85,7 +89,7 @@ impl Models {
         if ![MULTILINGUAL_MODEL, ORIENTATION_MODEL, DICTIONARY].iter().all(|f| dir.join(f).is_file()) {
             return None;
         }
-        [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")].into_iter().find_map(|(detection, recognition)| {
+        MODEL_PAIRS.into_iter().find_map(|(detection, recognition)| {
             let m = Models { detection: dir.join(detection), recognition: dir.join(recognition) };
             (m.detection.is_file() && m.recognition.is_file()).then_some(m)
         })
@@ -183,6 +187,14 @@ impl Ocr {
             rten::Model::load(data).map_err(|e| OcrError::Load(name.into(), e.to_string()))
         };
         Self::with_models(load(DETECTION_MODEL, DETECTION_MODEL_SHA256, detection)?, load(RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256, recognition)?)
+    }
+
+    /// Load the models from the contents of files the user installed (an OCR add-on's folder):
+    /// no pinned digest, the trust [`Ocr::load`] gives the models folder. The caller reads the
+    /// files and checks any digest their manifest lists; `name` names them in an error.
+    pub fn from_installed_bytes(name: &str, detection: Vec<u8>, recognition: Vec<u8>) -> Result<Ocr, OcrError> {
+        let load = |data: Vec<u8>| rten::Model::load(data).map_err(|e| OcrError::Load(name.into(), e.to_string()));
+        Self::with_models(load(detection)?, load(recognition)?)
     }
 
     /// The ocrs engine over `detection` and `recognition`, without the multilingual models.
@@ -386,24 +398,43 @@ fn detector_input(model: &rten::Model) -> Option<(u32, u32)> {
     }
 }
 
+/// The [`LANGUAGES`] code the line recognizer reads a settings language with, whatever its letter
+/// case. A set (`en+ja`) is read in one pass, with the first of its languages that needs the full
+/// vocabulary if there is one: that vocabulary holds the Latin letters too, while the Latin one
+/// would drop the others. Without one, its first language decides. An unknown code is English.
+fn reading_language(language: &str) -> &'static str {
+    let codes = crate::languages::parse_set(language).unwrap_or_default();
+    let known: Vec<&'static str> =
+        codes.iter().filter_map(|c| LANGUAGES.iter().find(|(l, _)| l.eq_ignore_ascii_case(c)).map(|(l, _)| *l)).collect();
+    known.iter().find(|l| super::multilingual::needs_full_vocabulary(l)).or(known.first()).copied().unwrap_or("en")
+}
+
 /// The ocrs engine as a [`Recognizer`] (the default engine).
 pub struct OcrsRecognizer {
     engine: Ocr,
     /// Loaded from bytes ([`OcrsRecognizer::from_ocr`]), not from model files: it stays
     /// available without them.
     in_memory: bool,
+    /// The languages an add-on's manifest states; empty means [`LANGUAGES`].
+    languages: Vec<(String, String)>,
 }
 
 impl OcrsRecognizer {
     /// Load the models from `models`.
     pub fn load(models: &Models) -> Result<OcrsRecognizer, OcrError> {
-        Ok(OcrsRecognizer { engine: Ocr::load(models)?, in_memory: false })
+        Ok(OcrsRecognizer { engine: Ocr::load(models)?, in_memory: false, languages: Vec::new() })
     }
 
     /// A recogniser loaded some other way than from model files: the web build downloads the
     /// models and loads them with [`Ocr::from_bytes`].
     pub fn from_ocr(engine: Ocr) -> OcrsRecognizer {
-        OcrsRecognizer { engine, in_memory: true }
+        OcrsRecognizer { engine, in_memory: true, languages: Vec::new() }
+    }
+
+    /// An add-on's models, read with [`Ocr::from_installed_bytes`], reading the `languages` its
+    /// manifest states (codes, each its own name); none stated means [`LANGUAGES`].
+    pub fn from_addon(engine: Ocr, languages: &[String]) -> OcrsRecognizer {
+        OcrsRecognizer { engine, in_memory: true, languages: languages.iter().map(|l| (l.clone(), l.clone())).collect() }
     }
 
     /// Load the models found by [`Models::find`].
@@ -422,6 +453,9 @@ impl Recognizer for OcrsRecognizer {
     }
 
     fn languages(&self) -> Vec<(String, String)> {
+        if !self.languages.is_empty() {
+            return self.languages.clone();
+        }
         LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect()
     }
 
@@ -434,8 +468,7 @@ impl Recognizer for OcrsRecognizer {
         if self.engine.multilingual.is_none() {
             return self.engine.recognize(image.rgba(), image.width(), image.height());
         }
-        let language = options.language.trim();
-        let language = if LANGUAGES.iter().any(|l| l.0 == language) { language } else { "en" };
+        let language = reading_language(&options.language);
         let rgb: Vec<u8> = image.rgba().as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
         let rgb = image::RgbImage::from_raw(image.width(), image.height(), rgb).ok_or(OcrError::EmptyImage)?;
         self.engine.recognize_language(&rgb, language)
@@ -450,6 +483,17 @@ impl Recognizer for OcrsRecognizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tools hand codes over in lower case, and a set must not lose the language whose
+    /// letters the Latin vocabulary lacks.
+    #[test]
+    fn a_language_is_read_whatever_its_case_and_a_set_keeps_its_widest_vocabulary() {
+        assert_eq!(reading_language("zh-hant"), "zh-Hant");
+        assert_eq!(reading_language("en+ja"), "ja");
+        assert_eq!(reading_language("pt+zh-hans"), "zh-Hans");
+        assert_eq!(reading_language("fr+en"), "fr");
+        assert_eq!(reading_language("klingon"), "en");
+    }
 
     /// A found line is widened by fractions of its word height: every word above and below, the
     /// first and the last word along the line; the box returned is the line's before.

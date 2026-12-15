@@ -2178,7 +2178,6 @@ usage = "Offline multilingual OCR and scan orientation correction (cargo xtask m
 sha256 = "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"
 
 [[asset]]
-
 path = "vendor/vello_common/assets/probe.png"
 title = "vello_common probe reference image (rendered from probe.rgba)"
 author = "Linebender vello contributors"
