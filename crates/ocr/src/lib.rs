@@ -27,6 +27,7 @@ pub mod addon_manifest;
 pub mod addons;
 pub mod confidence;
 pub mod crop;
+pub mod languages;
 mod lines;
 pub mod merge;
 mod multilingual;
@@ -42,8 +43,8 @@ mod typography;
 pub use confidence::{ConfidenceBand, band_for, is_suspect, low_confidence};
 pub use merge::{MergeStrategy, StrategyOutcome, mean_confidence, recognize_with_strategy, rover_merge};
 pub use ocrs::{
-    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, DICTIONARY, LANGUAGES, MULTILINGUAL_MODEL, Models, ORIENTATION_MODEL, Ocr, OcrsRecognizer,
-    RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256,
+    ALPHABET, DETECTION_MODEL, DETECTION_MODEL_SHA256, DICTIONARY, LANGUAGES, MODEL_PAIRS, MULTILINGUAL_MODEL, Models, ORIENTATION_MODEL, Ocr,
+    OcrsRecognizer, RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256,
 };
 
 pub use pdfcraft_fonts::TextPlan;

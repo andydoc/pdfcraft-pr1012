@@ -21,7 +21,12 @@ fn latin_entry(entry: &str) -> bool {
 }
 
 fn decoder_mask<'a>(language: &str, latin_alphabet: &'a [bool]) -> Option<&'a [bool]> {
-    (!matches!(language, "ja" | "zh-Hant" | "zh-Hans")).then_some(latin_alphabet)
+    (!needs_full_vocabulary(language)).then_some(latin_alphabet)
+}
+
+/// Whether `language` is written with letters outside the Latin alphabet's mask.
+pub(crate) fn needs_full_vocabulary(language: &str) -> bool {
+    matches!(language, "ja" | "zh-Hant" | "zh-Hans")
 }
 
 fn best_class<'a>(row: &'a [f32], allowed: Option<&[bool]>) -> Option<(usize, &'a f32)> {
