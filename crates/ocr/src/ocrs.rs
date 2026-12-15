@@ -404,8 +404,7 @@ fn detector_input(model: &rten::Model) -> Option<(u32, u32)> {
 /// would drop the others. Without one, its first language decides. An unknown code is English.
 fn reading_language(language: &str) -> &'static str {
     let codes = crate::languages::parse_set(language).unwrap_or_default();
-    let known: Vec<&'static str> =
-        codes.iter().filter_map(|c| LANGUAGES.iter().find(|(l, _)| l.eq_ignore_ascii_case(c)).map(|(l, _)| *l)).collect();
+    let known: Vec<&'static str> = codes.iter().filter_map(|c| LANGUAGES.iter().find(|(l, _)| l.eq_ignore_ascii_case(c)).map(|(l, _)| *l)).collect();
     known.iter().find(|l| super::multilingual::needs_full_vocabulary(l)).or(known.first()).copied().unwrap_or("en")
 }
 
