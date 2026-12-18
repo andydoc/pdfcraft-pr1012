@@ -2025,6 +2025,22 @@ fn an_encrypted_document_without_an_editor_allows_neither_copying_nor_printing()
     assert!(s.get(plain).unwrap().allows_copying(), "an unencrypted document is not restricted");
 }
 
+/// A document whose objects could not be read (opened read-only) was not measured for print, so
+/// print readiness says so instead of "every referenced font is embedded" and "no problems found".
+#[test]
+fn print_readiness_of_a_document_without_an_editor_is_not_a_clean_report() {
+    let (mut s, id) = session_with(1);
+    // Read normally, the fixture has a page to measure and no XMP metadata (PDF/A-2b 6.6.2.1).
+    let report = s.get(id).unwrap().print_readiness().unwrap();
+    assert_eq!(report.pages.len(), 1, "{report:?}");
+    assert!(report.pdfa_issues.iter().any(|i| i.clause == "6.6.2.1"), "{report:?}");
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().print_readiness().unwrap_err().to_string();
+    assert!(err.contains("fonts and PDF/A-2b were not checked") && err.contains("syntax error at byte 9"), "{err}");
+}
+
 /// A document whose objects could not be read (opened read-only) was not checked against PDF/A,
 /// so Verify says so instead of finding no problems (ISO 19005-2 rules are about the objects).
 #[test]
@@ -4031,7 +4047,7 @@ fn the_renderer_check_refuses_text_still_shown_under_a_mark() {
     let model = pdfcraft_model::pages(&cos);
     let marks: Vec<_> = pdfcraft_redact::marks(&cos).into_iter().filter_map(|m| model.get(m.page).map(|p| (p.obj, m))).collect();
     let refused = |cos: &pdfcraft_cos::Document| {
-        let shown = shown_under_redactions(cos, &marks, &[], None);
+        let shown = shown_under_redactions(cos, cos, &marks, &[], None);
         matches!(shown, Err(EditError::Redact(pdfcraft_redact::RedactError::Residue(n))) if n > 0)
     };
     assert!(refused(&cos));
@@ -4040,6 +4056,131 @@ fn the_renderer_check_refuses_text_still_shown_under_a_mark() {
     let contents = page.dict.get(b"Contents").cloned().unwrap();
     cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), pdfcraft_cos::Object::Array(vec![contents]))).unwrap();
     assert!(refused(&cos), "the labelled input stream was not checked");
+}
+
+/// A page of `size` points drawing `body` with `resources`, objects 6 on from `extra`, and a
+/// redaction mark over `mark` with no fill, so only what the page itself draws can be under it.
+fn page_with_mark(size: [f64; 2], resources: &str, body: &str, extra: &[String], mark: [f64; 4]) -> Vec<u8> {
+    let ([x0, y0, x1, y1], [w, h]) = (mark, size);
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {w} {h}] >>"),
+        format!("<< /Type /Page /Parent 2 0 R /Resources << {resources} >> /Contents 4 0 R /Annots [5 0 R] >>"),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+        format!("<< /Type /Annot /Subtype /Redact /Rect [{x0} {y0} {x1} {y1}] >>"),
+    ];
+    objs.extend_from_slice(extra);
+    pdf_of(&objs)
+}
+
+/// Paint redaction and the text layer place away from where the page draws it: a Type 3 glyph
+/// whose procedure paints 100 points above its box, and a letter whose outline is stroked 40
+/// points wide. Neither letter's box is under the mark over that paint, but the page as drawn
+/// still has it there: the apply is refused and the document is left as it was. So it is when
+/// the glyph paints at 5% opacity, under a mark 5 points or 1 point wide, on a page so wide that
+/// the inner part of a 7-point mark holds no whole pixel of the drawing, and on a page whose
+/// height in pixels is rounded up, so the paint is in the first pixel row of the inner part.
+#[test]
+fn ink_left_under_a_mark_refuses_the_apply() {
+    let type3 = |glyph: &str| {
+        [
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] /Resources << >> >>".to_string(),
+            format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+        ]
+    };
+    let (high, row) = (type3("100 0 d0 0 1000 100 100 re f"), type3("100 0 d0 0 901.5 100 52.5 re f"));
+    let helvetica = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+    let (t3, a, faint) = ("/Font << /T3 6 0 R >>", "BT /T3 10 Tf 20 100 Td (a) Tj ET", "/Font << /T3 6 0 R >> /ExtGState << /G << /ca 0.05 >> >>");
+    let square = [300.0, 300.0];
+    let cases = [
+        ("Type 3 glyph", page_with_mark(square, t3, a, &high, [10.0, 190.0, 60.0, 220.0])),
+        (
+            "stroked outline",
+            page_with_mark(square, "/Font << /F1 6 0 R >>", "40 w BT 1 Tr /F1 10 Tf 20 100 Td (I) Tj ET", &helvetica, [10.0, 115.0, 60.0, 145.0]),
+        ),
+        ("faint paint", page_with_mark(square, faint, &format!("/G gs {a}"), &high, [10.0, 190.0, 60.0, 220.0])),
+        ("5-point mark", page_with_mark(square, t3, a, &high, [22.0, 190.0, 27.0, 220.0])),
+        ("1-point mark", page_with_mark(square, t3, a, &high, [24.5, 190.0, 25.5, 220.0])),
+        ("wide page", page_with_mark([4000.0, 300.0], t3, a, &high, [21.952, 190.0, 28.852, 220.0])),
+        ("rounded height", page_with_mark([300.0, 300.4], t3, "BT /T3 10 Tf 20 10 Td (a) Tj ET", &row, [10.0, 77.95, 60.0, 107.95])),
+    ];
+    let mut failed = Vec::new();
+    for (name, page) in cases {
+        let mut s = Session::new();
+        let id = s.open("ink.pdf", None, Arc::new(page), None).unwrap();
+        let applied = s.apply(id, Edit::ApplyRedactions { pages: None });
+        let changed = s.get(id).unwrap().dirty;
+        if !matches!(applied, Err(EditError::Redact(pdfcraft_redact::RedactError::Residue(1)))) || changed {
+            failed.push(format!("{name}: {applied:?}, document changed: {changed}"));
+        }
+    }
+    assert!(failed.is_empty(), "ink under the mark was not refused as Residue(1): {failed:#?}");
+}
+
+/// The drawn-page check passes an ordinary apply: an image partly under the mark (its covered
+/// pixels cleared, which draws them black), words under it, and a line just above it whose
+/// descenders reach into it.
+#[test]
+fn an_ordinary_apply_passes_the_drawn_page_check() {
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 201 >>\nstream\n{}>\nendstream",
+        "80".repeat(100)
+    );
+    let extra = [image, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+    let body = "q 200 0 0 200 20 20 cm /Im1 Do Q BT /F1 12 Tf 110 150 Td (Hidden words) Tj 0 132 Td (Typography kept) Tj ET";
+    let page = page_with_mark([300.0, 300.0], "/XObject << /Im1 6 0 R >> /Font << /F1 7 0 R >>", body, &extra, [100.0, 100.0, 280.0, 280.0]);
+    let mut s = Session::new();
+    let id = s.open("ordinary.pdf", None, Arc::new(page), None).unwrap();
+    s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
+    let text = page_texts(&s, id).concat();
+    assert!(!text.contains("Hidden") && text.contains("Typography kept"), "{text}");
+}
+
+/// On a page drawn at half a pixel a point, the inner part of a 1.5-point mark shares a pixel with
+/// a shape beside the mark. That shape is not under the mark, so the apply goes through.
+#[test]
+fn paint_beside_a_narrow_mark_on_a_large_page_is_not_under_it() {
+    let page = page_with_mark([8192.0, 300.0], "", "100 190 1.25 30 re f", &[], [101.5, 190.0, 103.0, 220.0]);
+    let mut s = Session::new();
+    let id = s.open("large.pdf", None, Arc::new(page), None).unwrap();
+    s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
+}
+
+/// Marks whose inner part lies past the left or top edge of the page as shown, partly or wholly,
+/// and a mark over words on a page whose CropBox was cut after marking: nothing past the edge is
+/// drawn, so the drawn-page check passes each apply and the marked words are gone.
+#[test]
+fn marks_past_the_shown_page_pass_the_drawn_page_check() {
+    let helvetica = ["<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string()];
+    let body = "BT /F1 12 Tf 20 100 Td (Ordinary words) Tj ET";
+    let mut pages: Vec<(String, Vec<u8>)> =
+        [[-100.0, 90.0, -50.0, 120.0], [10.0, 310.0, 60.0, 340.0], [-30.0, 90.0, 2.0, 120.0], [10.0, 298.0, 60.0, 330.0], [10.0, 297.0, 60.0, 304.0]]
+            .into_iter()
+            .map(|mark| (format!("{mark:?}"), page_with_mark([300.0, 300.0], "/Font << /F1 6 0 R >>", body, &helvetica, mark)))
+            .collect();
+    let cropped = "BT /F1 12 Tf 20 250 Td (Cropped words) Tj 0 -150 Td (Ordinary words) Tj ET";
+    pages.push((
+        "cropped after marking".into(),
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /CropBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents 4 0 R /Annots [5 0 R] >>"
+                .to_string(),
+            format!("<< /Length {} >>\nstream\n{cropped}\nendstream", cropped.len()),
+            "<< /Type /Annot /Subtype /Redact /Rect [10 240 160 270] >>".to_string(),
+            helvetica[0].clone(),
+        ]),
+    ));
+    let mut failed = Vec::new();
+    for (name, page) in pages {
+        let mut s = Session::new();
+        let id = s.open("edge.pdf", None, Arc::new(page), None).unwrap();
+        match s.apply(id, Edit::ApplyRedactions { pages: None }) {
+            Ok(_) if !page_texts(&s, id).concat().contains("Cropped") => {}
+            applied => failed.push(format!("{name}: {applied:?}, text: {:?}", page_texts(&s, id))),
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// Inline image data `7FEI 1 0 0 1 200 0 cm` holds an `EI` the renderer ends the image at, so it
@@ -16028,6 +16169,41 @@ fn image_transform_engine_refuses_singular_matrices_without_mutation() {
     }
 }
 
+/// Resets are bounded by scans of the form: a long run of consecutive `resetData` calls is
+/// one scan and is applied whole, while more than [`MAX_RESETS_PER_EVENT`] resets with other
+/// changes between them leave the later ones undone, and the event says so.
+#[test]
+fn xfa_reset_requests_are_bounded_by_scans_of_the_form() {
+    let open = |script: &str| {
+        let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, script);
+        let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&tpl));
+        // Raised time limits: a busy machine does not skip the resets this checks are applied.
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("resets.pdf", None, bytes, None).expect("opens");
+        s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("4".into()) }).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("9".into()) }).unwrap();
+        let _ = s.take_js_output(id);
+        (s, id)
+    };
+    let value = |s: &Session, id: DocId, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.clone();
+    let over = |out: &js::Outcome| out.error.as_ref().is_some_and(|e| e.contains(&format!("more than {} resets", crate::xfa::MAX_RESETS_PER_EVENT)));
+    let calls = crate::xfa::MAX_RESETS_PER_EVENT + 1;
+
+    // Consecutive calls, more of them than the count: one scan, and the last name is reset.
+    let (mut s, id) = open(&format!(r#"for (var i = 0; i != {calls}; i++) {{ xfa.host.resetData("qty"); }} xfa.host.resetData("price");"#));
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert!(!over(&out), "{out:?}");
+    assert_ne!(value(&s, id, "price"), vec!["9".to_string()], "the run was applied whole");
+
+    // A change between each reset makes each its own scan: past the count, `price` keeps its value.
+    let (mut s, id) = open(&format!(
+        r#"for (var i = 0; i != {calls}; i++) {{ xfa.host.resetData("qty"); table.row.item.rawValue = "n" + i; }} xfa.host.resetData("price");"#
+    ));
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert!(over(&out), "{out:?}");
+    assert_eq!(value(&s, id, "price"), vec!["9".to_string()]);
+}
+
 /// Table 22, bit 4 (modify) withheld while forms may be filled in: the console's script may
 /// set values, but not make a field read-only, required or hidden, which the property editor
 /// refuses too; optimizing (a rewrite that removes data) is refused; bookmarks from the
@@ -17901,6 +18077,87 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     }
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
+}
+
+/// A file encrypted with revision 4 whose crypt filter names AESV3 (AES-256) with a 16-byte
+/// key: PdfCraft opens it, but a rewrite puts its objects in an object stream encrypted in a
+/// way no reader can open again. User password empty, owner password "o". `pad` zeros in an
+/// array on the page make the file larger than its rewrite, which packs the page into a
+/// compressed object stream, so Reduce File Size would keep the copy.
+fn r4_aesv3_encrypted(pad: usize) -> Vec<u8> {
+    pdfcraft_testkit::Pdf::new()
+        .version("1.6")
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(pad)))
+        .obj(concat!(
+            "<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 ",
+            "/O <77b8fb098022d3ab34237ea5643c08710ea5123fc5f88bf993a68cca5f12b40f> ",
+            "/U <217a5274f4997a9a14068dc1a7a60fb300000000000000000000000000000000> ",
+            "/CF << /StdCF << /CFM /AESV3 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF >>"
+        ))
+        .trailer_entry("/Encrypt 4 0 R /ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>]")
+        .build()
+}
+
+/// A copy Optimize PDF or Reduce File Size would write is checked like a save, and one that
+/// does not reopen is refused, naming the tool's copy. Reduce File Size writes no copy that
+/// isn't smaller (#490), so that one is not checked and is still reported as not smaller.
+#[test]
+fn optimize_refuses_a_copy_that_does_not_reopen() {
+    let mut s = Session::new();
+    let id = s.open("r4-aesv3.pdf", None, Arc::new(r4_aesv3_encrypted(20_000)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "the original opens");
+    let before = s.get(id).unwrap().bytes.len();
+    let (candidate, _, check) = s.optimized_candidate(id, &optimize::Settings::default(), &[]).unwrap();
+    assert!(candidate.len() < before, "the copy is smaller, so Reduce would write it: {} >= {before}", candidate.len());
+    assert!(matches!(check.check(&candidate, CopyOf::Optimize), Err(EditError::UnusableCopy(CopyOf::Optimize, _))));
+    let optimized = s.optimized_bytes(id, &optimize::Settings::default(), &[]);
+    assert!(matches!(optimized, Err(EditError::UnusableCopy(CopyOf::Optimize, _))), "{:?}", optimized.map(|(b, _)| b.len()));
+    let reduced = s.reduced_bytes(id).map(|(b, ..)| b.len()).unwrap_err();
+    assert!(matches!(reduced, EditError::UnusableCopy(CopyOf::Reduce, _)), "{reduced:?}");
+    let message = reduced.to_string();
+    assert!(message.starts_with("the reduced copy could not be reopened"), "{message}");
+    assert!(!message.contains("edited document"), "the refusal names the copy, not an edit: {message}");
+    // A save of the same document is refused as it always was.
+    let full = s.save_full_bytes(id).unwrap();
+    assert!(matches!(s.check_save(id, &full), Err(EditError::Reopen(_))));
+
+    // Without the padding the copy is larger than the file: Reduce File Size returns it, for the
+    // caller to report as not smaller and not write, while Optimize PDF, which writes it anyway,
+    // still refuses it.
+    let small = s.open("r4-aesv3-small.pdf", None, Arc::new(r4_aesv3_encrypted(0)), None).unwrap();
+    let (bytes, ..) = s.reduced_bytes(small).unwrap();
+    assert!(bytes.len() >= s.get(small).unwrap().bytes.len(), "{} bytes", bytes.len());
+    assert!(matches!(s.optimized_bytes(small, &optimize::Settings::default(), &[]), Err(EditError::UnusableCopy(CopyOf::Optimize, _))));
+    // Printing it to a PDF is a new, unencrypted file, which reopens.
+    let settings = print::Settings { pages: vec![0], ..Default::default() };
+    let printed = s.print_pdf(small, &settings).unwrap();
+    assert_eq!(pdfcraft_organize::page_count(&pdfcraft_cos::Document::open(Arc::new(printed)).unwrap()).unwrap(), 1);
+}
+
+/// The check passes a copy that reopens with the document's pages, and refuses one that shows a
+/// different number of pages.
+#[test]
+fn an_optimized_copy_that_reopens_passes_its_check() {
+    let padded = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(20_000)))
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("padded.pdf", None, Arc::new(padded), None).unwrap();
+    let before = s.get(id).unwrap().bytes.len();
+    let (reduced, ..) = s.reduced_bytes(id).unwrap();
+    assert!(reduced.len() < before, "Reduce File Size kept a smaller copy, which passed its check");
+    let (optimized, _, check) = s.optimized_candidate(id, &optimize::Settings::default(), &[]).unwrap();
+    check.check(&optimized, CopyOf::Optimize).unwrap();
+    assert_eq!(s.optimized_bytes(id, &optimize::Settings::default(), &[]).unwrap().0.len(), optimized.len());
+    let (other, other_id) = session_with(3);
+    let three = other.get(other_id).unwrap().bytes.clone();
+    let e = check.check(&three, CopyOf::Optimize).unwrap_err().to_string();
+    assert!(e.contains("3 pages") && e.contains("has 2"), "{e}");
 }
 
 /// A page tree the viewer reads one way and the object model another (here an intermediate node
