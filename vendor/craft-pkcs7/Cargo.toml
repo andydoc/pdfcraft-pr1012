@@ -2,7 +2,8 @@
 # workspace: version, edition, licence, repository, rust-version, lints and the two workspace
 # dependencies are spelled out here. One change from upstream: the rsa requirement is raised from
 # =0.10.0-rc.18 to 0.10.0, the first release that fixes RUSTSEC-2023-0071 (Marvin attack). Everything
-# else, tests included, matches upstream. See vendor/README.md.
+# else matches upstream; tests/it/crypto.rs is the copy at 3d597d241e1480be136940bfa5b5ec39f19d73ee, the
+# only file that differs there. See vendor/README.md.
 [package]
 name = "craft-pkcs7"
 description = "The formats of digital signatures: ASN.1 DER, X.509 certificates and chains, CMS SignedData (PKCS #7), PKCS #12 identity files, RFC 3161 timestamps, and CRL / OCSP revocation evidence, read, verified and written."
