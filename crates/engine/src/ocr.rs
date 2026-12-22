@@ -2804,7 +2804,7 @@ mod tests {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("src.pdf", None, Arc::new(fixture(1)), None).unwrap();
         s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
-        let r = Recognizers { primary: Arc::new(SidewaysTesseract), secondary: None };
+        let r = Recognizers { primary: Arc::new(SidewaysTesseract), secondary: None, orienter: None };
         let settings = OcrSettings { force_ocr: true, ..Default::default() };
         let found = s.ocr_job(id, &[], settings).unwrap().run(&r, |_, _| true);
         assert_eq!(found[0].words.len(), 6, "{found:?}");
