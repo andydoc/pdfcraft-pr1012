@@ -95,7 +95,7 @@ fn error(e: impl std::fmt::Display) -> OcrError {
 
 impl Multilingual {
     pub fn load(dir: &std::path::Path) -> Result<Self, OcrError> {
-        let load = |name: &str| rten::Model::load_file(dir.join(name)).map_err(|e| OcrError::Load(name.into(), e.to_string()));
+        let load = |name: &str| crate::ocrs::load_model(&dir.join(name));
         let dictionary_path = dir.join(crate::DICTIONARY);
         if std::fs::metadata(&dictionary_path).map_err(error)?.len() > 1_000_000 {
             return Err(error("recognition dictionary is too large"));
