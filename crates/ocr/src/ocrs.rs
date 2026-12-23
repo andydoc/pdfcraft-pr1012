@@ -3,6 +3,7 @@
 //! PaddleOCR's multilingual recognizer over the lines ocrs detected, with its mean character
 //! confidence (0–100).
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use rten_imageproc::{BoundingRect, PointF, RectF, RotatedRect, Vec2};
@@ -218,6 +219,28 @@ fn remove_duplicate_detections(mut lines: Vec<Line>) -> Vec<Line> {
     lines
 }
 
+/// The largest model file [`Ocr::load`] reads; the bundled models are far smaller.
+const MAX_MODEL_BYTES: u64 = 512 << 20;
+
+/// Read within a ceiling and load from memory: a model file may name external data files,
+/// and `load_file` would map them (and allocate for their declared sizes) before any check.
+pub(crate) fn load_model(p: &Path) -> Result<rten::Model, OcrError> {
+    let fail = |m: String| OcrError::Load(p.display().to_string(), m);
+    let mut bytes = Vec::new();
+    std::fs::File::open(p)
+        .and_then(|f| {
+            let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+            // One spare byte lets `read_to_end` reach EOF without growing the buffer.
+            bytes.reserve_exact(len.min(MAX_MODEL_BYTES + 1) as usize + 1);
+            std::io::Read::take(f, MAX_MODEL_BYTES + 1).read_to_end(&mut bytes)
+        })
+        .map_err(|e| fail(e.to_string()))?;
+    if bytes.len() as u64 > MAX_MODEL_BYTES {
+        return Err(fail("the model file is too large".into()));
+    }
+    rten::Model::load(bytes).map_err(|e| fail(e.to_string()))
+}
+
 /// A loaded recogniser. Loading takes a moment; keep one and reuse it.
 pub struct Ocr {
     engine: ocrs::OcrEngine,
@@ -232,8 +255,7 @@ pub struct Ocr {
 
 impl Ocr {
     pub fn load(models: &Models) -> Result<Ocr, OcrError> {
-        let load = |p: &Path| rten::Model::load_file(p).map_err(|e| OcrError::Load(p.display().to_string(), e.to_string()));
-        let mut ocr = Self::with_models(load(&models.detection)?, load(&models.recognition)?)?;
+        let mut ocr = Self::with_models(load_model(&models.detection)?, load_model(&models.recognition)?)?;
         let dir = models.recognition.parent().ok_or(OcrError::NoModels)?;
         ocr.multilingual = Some(super::multilingual::Multilingual::load(dir)?);
         Ok(ocr)

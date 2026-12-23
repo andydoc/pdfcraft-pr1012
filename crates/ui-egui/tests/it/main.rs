@@ -46,6 +46,7 @@ mod edit;
 mod editing;
 mod editor_taps;
 mod embedded_links;
+mod escape_leaves_tools;
 mod export;
 mod field_triggers;
 mod fill_sign;
