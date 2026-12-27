@@ -1579,7 +1579,7 @@ mod tests {
             confidence: None,
             source: "ocrs".into(),
         };
-        let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
+        let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new(), ..Default::default() };
         app.ocr_run = Some(run_of(app, automatic, false));
         deliver(app, jobs, doc, Ok(vec![page]));
         app.poll_ocr(&egui::Context::default());
