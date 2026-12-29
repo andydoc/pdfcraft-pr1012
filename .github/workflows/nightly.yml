@@ -39,3 +39,5 @@ jobs:
       allowed-endpoints: >
         creativecommons.org:443
         ocrs-models.s3-accelerate.amazonaws.com:443
+        huggingface.co:443
+        *.hf.co:443
