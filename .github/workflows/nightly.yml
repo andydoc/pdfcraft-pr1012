@@ -41,3 +41,4 @@ jobs:
         ocrs-models.s3-accelerate.amazonaws.com:443
         huggingface.co:443
         *.hf.co:443
+        raw.githubusercontent.com:443
