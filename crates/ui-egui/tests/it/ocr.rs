@@ -25,16 +25,17 @@ fn set_field(h: &mut Harness<'_, PdfCraftApp>, field: &str, value: serde_json::V
     h.run_steps(2);
 }
 
-/// Presses OK of the open Recognize Text dialog. Its OK is held: the press files the answer, the
-/// app's pass starts the run and accepts it, and a second press closes the dialog with it.
+/// Presses OK of the open Recognize Text dialog.
 fn confirm_recognize(h: &mut Harness<'_, PdfCraftApp>) {
-    let (ctx, id) = (h.ctx.clone(), craft::ui::dialog::dialog_id("ocr.recognize"));
-    h.state_mut().dialogs.confirm_by_id(&ctx, id);
+    use craft::ui::dialog::{HeldOk, dialog_id};
+    let ctx = h.ctx.clone();
+    let id = dialog_id("ocr.recognize");
+    // Recognize Text holds OK until the app has accepted the request. The first
+    // confirmation files it rather than closing the dialog.
+    assert!(!h.state_mut().dialogs.confirm_by_id(&ctx, id), "held OK must not close before the app answers");
+    assert_eq!(h.state().dialogs.held_state(id), Some(HeldOk::Waiting), "OK was enabled and filed");
     h.run_steps(3);
-    let held = h.state().dialogs.held_state(id);
-    assert!(matches!(held, None | Some(craft::ui::dialog::HeldOk::Accepted)), "OK was accepted: {held:?}");
-    h.state_mut().dialogs.confirm_by_id(&ctx, id);
-    h.run_steps(3);
+    assert!(!h.state().dialogs.open_dialogs().iter().any(|dialog| dialog.id == id), "the accepted dialog closed");
 }
 
 /// The language the open Recognize Text dialog has chosen. The draft takes the dialog's choices
